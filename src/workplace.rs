@@ -1,13 +1,19 @@
 use crate::{
     project::{WerxDirectory, Workspace},
     workspace_query::{QueryContext, WorkspaceQuery},
-    zellij::{SessionState, ZellijClient},
+    zellij::{Session, SessionState, ZellijClient},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use skim::prelude::*;
-use std::{borrow::Cow, fmt, fs, io::IsTerminal, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    borrow::Cow,
+    fmt, fs,
+    io::{self, IsTerminal},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Workplace {
@@ -45,6 +51,52 @@ struct Ownership {
     session_name: String,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct OwnershipRecords {
+    workplaces: Vec<Ownership>,
+}
+impl OwnershipRecords {
+    fn directory() -> Result<PathBuf> {
+        let root =
+            match std::env::var_os("XDG_STATE_HOME") {
+                Some(root) => PathBuf::from(root),
+                None => PathBuf::from(std::env::var_os("HOME").context(
+                    "HOME or XDG_STATE_HOME is required to store Workplace associations",
+                )?)
+                .join(".local/state"),
+            };
+        ensure!(
+            root.is_absolute(),
+            "Workplace state directory must be absolute"
+        );
+        Ok(root.join("werx"))
+    }
+
+    fn load() -> Result<Self> {
+        let path = Self::directory()?.join("workplaces.toml");
+        match fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).context("Invalid Workplace ownership records"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).context("Could not read Workplace ownership records"),
+        }
+    }
+
+    fn record(&mut self, workplace: &Workplace) -> Result<()> {
+        self.workplaces.retain(|record| {
+            record.workspace_root != workplace.workspace_root
+                && record.session_name != workplace.session_name
+        });
+        self.workplaces.push(Ownership {
+            workspace_root: workplace.workspace_root.clone(),
+            session_name: workplace.session_name.clone(),
+        });
+        let path = Self::directory()?.join("workplaces.toml");
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, toml::to_string(self)?)?;
+        fs::rename(temporary, path).context("Could not save Workplace ownership records")
+    }
+}
+
 pub(crate) struct WorkplaceManager {
     client: ZellijClient,
 }
@@ -55,38 +107,25 @@ impl WorkplaceManager {
         })
     }
     pub(crate) fn lookup(&self, workspace: &Workspace) -> Result<WorkplaceStatus> {
-        let workplace = Workplace::for_workspace(workspace)?;
-        let state = self
-            .client
-            .sessions()?
-            .into_iter()
-            .find(|s| s.name == workplace.session_name)
-            .map(|s| match s.state {
-                SessionState::Running => WorkplaceState::Running,
-                SessionState::Exited => WorkplaceState::Exited,
-            })
-            .unwrap_or(WorkplaceState::Absent);
-        if state != WorkplaceState::Absent {
-            workplace.verify_ownership()?;
-        }
-        Ok(WorkplaceStatus { workplace, state })
+        Workplace::resolve(
+            workspace,
+            &OwnershipRecords::load()?,
+            &self.client.sessions()?,
+        )
     }
     pub(crate) fn ensure_running(&self, workspace: &Workspace) -> Result<Workplace> {
-        let identity = Workplace::for_workspace(workspace)?;
-        fs::create_dir_all(identity.metadata_dir())?;
+        workspace.canonical_root()?;
+        let directory = OwnershipRecords::directory()?;
+        fs::create_dir_all(&directory)?;
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(
-                identity
-                    .metadata_dir()
-                    .join(format!("{}.lock", identity.session_name)),
-            )?;
+            .open(directory.join("workplaces.lock"))?;
         lock.lock().context("Could not lock Workplace")?;
         let status = self.lookup(workspace)?;
         if status.state != WorkplaceState::Running {
-            status.workplace.record_ownership()?;
+            OwnershipRecords::load()?.record(&status.workplace)?;
             self.client.create_background(
                 &status.workplace.session_name,
                 &status.workplace.workspace_root,
@@ -103,67 +142,55 @@ impl WorkplaceManager {
     }
 }
 impl Workplace {
-    fn for_workspace(workspace: &Workspace) -> Result<Self> {
+    fn resolve(
+        workspace: &Workspace,
+        records: &OwnershipRecords,
+        sessions: &[Session],
+    ) -> Result<WorkplaceStatus> {
         let workspace_root = workspace.canonical_root()?;
-        let digest = Sha256::digest(workspace_root.as_os_str().as_encoded_bytes());
-        let hash = format!("{digest:x}");
-        let slug = |s: &str| {
-            s.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .take(16)
-                .collect::<String>()
+        if let Some(session) = records.workplaces.iter().find_map(|record| {
+            (record.workspace_root == workspace_root)
+                .then(|| {
+                    sessions
+                        .iter()
+                        .find(|session| session.name == record.session_name)
+                })
+                .flatten()
+        }) {
+            return Ok(WorkplaceStatus {
+                workplace: Self {
+                    session_name: session.name.clone(),
+                    workspace_root,
+                },
+                state: match session.state {
+                    SessionState::Running => WorkplaceState::Running,
+                    SessionState::Exited => WorkplaceState::Exited,
+                },
+            });
+        }
+        let name = if workspace.name()? == "default" {
+            workspace.project_name()?
+        } else {
+            workspace.name()?
         };
-        let session_name = format!(
-            "werx-{}-{}-{}",
-            slug(workspace.project_name()?),
-            slug(workspace.name()?),
-            &hash[..24]
-        );
-        Ok(Self {
-            session_name,
-            workspace_root,
+        Ok(WorkplaceStatus {
+            workplace: Self {
+                session_name: available_name(&format!("w-{name}"), sessions),
+                workspace_root,
+            },
+            state: WorkplaceState::Absent,
         })
     }
-    fn metadata_dir(&self) -> PathBuf {
-        self.workspace_root
-            .parent()
-            .expect("validated workspace")
-            .join(".werx/workplaces")
+}
+
+fn available_name(base: &str, sessions: &[Session]) -> String {
+    let mut name = base.to_owned();
+    let mut counter = 0u64;
+    while sessions.iter().any(|session| session.name == name) {
+        counter += 1;
+        name = format!("{base}-{counter}");
     }
-    fn record_path(&self) -> PathBuf {
-        self.metadata_dir()
-            .join(format!("{}.toml", self.session_name))
-    }
-    fn verify_ownership(&self) -> Result<()> {
-        let path = self.record_path();
-        let text = fs::read_to_string(&path).with_context(|| {
-            format!(
-                "Session name conflict: {} exists without a Werx ownership record",
-                self.session_name
-            )
-        })?;
-        let record: Ownership =
-            toml::from_str(&text).context("Invalid Workplace ownership record")?;
-        ensure!(
-            record.workspace_root == self.workspace_root
-                && record.session_name == self.session_name,
-            "Workplace session name conflict: {}",
-            self.session_name
-        );
-        Ok(())
-    }
-    fn record_ownership(&self) -> Result<()> {
-        if self.record_path().exists() {
-            return self.verify_ownership();
-        }
-        let text = toml::to_string(&Ownership {
-            workspace_root: self.workspace_root.clone(),
-            session_name: self.session_name.clone(),
-        })?;
-        let temporary = self.record_path().with_extension("tmp");
-        fs::write(&temporary, text)?;
-        fs::rename(temporary, self.record_path()).context("Could not save Workplace ownership")
-    }
+    name
 }
 
 #[derive(Clone)]

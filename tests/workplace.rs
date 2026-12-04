@@ -173,8 +173,9 @@ fn context_includes_descendants_and_explicit_project_ignores_context() {
 #[test]
 fn exited_workplace_is_resurrected_without_creating_another_session() {
     let f = Fixture::new();
+    f.success(&["attach", "--create-background", "w-feature"]);
     let mut first = f.on(Some("alpha/feature"), &f.root);
-    let name = f.session_for("alpha", "feature");
+    let name = String::from("w-feature-1");
     wait("first attachment", || f.attached(&name));
     first.detach();
     assert_eq!(first.exit(), 0);
@@ -188,31 +189,138 @@ fn exited_workplace_is_resurrected_without_creating_another_session() {
     });
     let mut next = f.on(Some("alpha/feature"), &f.root);
     wait("resurrected client", || f.attached(&name));
-    assert_eq!(f.sessions(), vec![name.clone()]);
+    assert_eq!(f.sessions().len(), 2);
+    assert!(f.sessions().contains(&name));
     next.detach();
     assert_eq!(next.exit(), 0);
 }
 
 #[test]
-fn session_name_conflicts_are_reported_without_terminating_the_session() {
+fn collisions_skip_running_and_exited_sessions_and_keep_the_assigned_name() {
     let f = Fixture::new();
+    f.success(&["attach", "--create-background", "w-feature"]);
+    f.success(&["attach", "--create-background", "w-feature-1"]);
+    f.success(&["--session", "w-feature-1", "action", "save-session"]);
+    f.success(&["kill-session", "w-feature-1"]);
+    wait("conflicting exited session", || {
+        f.success(&["list-sessions", "--no-formatting"])
+            .lines()
+            .any(|line| line.starts_with("w-feature-1 ") && line.contains("EXITED"))
+    });
     let mut first = f.on(Some("alpha/feature"), &f.root);
-    let name = f.session_for("alpha", "feature");
-    wait("first attachment", || f.attached(&name));
+    let name = "w-feature-2";
+    wait("first attachment", || f.attached(name));
     first.detach();
     assert_eq!(first.exit(), 0);
-    fs::remove_file(
-        f.root
-            .join("alpha/.werx/workplaces")
-            .join(format!("{name}.toml")),
+    assert_eq!(f.sessions().len(), 3);
+    f.delete_session("w-feature");
+    let mut next = f.on(Some("alpha/feature"), &f.root);
+    wait("assigned name reused despite free base name", || {
+        f.attached(name)
+    });
+    assert_eq!(f.sessions().len(), 2);
+    next.detach();
+    assert_eq!(next.exit(), 0);
+}
+
+#[test]
+fn simultaneous_projects_get_distinct_sessions_and_deleted_names_can_be_reassigned() {
+    let f = Fixture::with_feature_projects(&["alpha", "beta"]);
+    let mut alpha = f.on(Some("alpha/feature"), &f.root);
+    let mut beta = f.on(Some("beta/feature"), &f.root);
+    wait("both projects attached", || {
+        f.attached("w-feature") && f.attached("w-feature-1")
+    });
+    let panes = ["w-feature", "w-feature-1"]
+        .map(|name| f.success(&["--session", name, "action", "list-panes", "--json", "--all"]));
+    for project in ["alpha", "beta"] {
+        let root = f.root.join(project).join("feature").canonicalize().unwrap();
+        assert_eq!(
+            panes
+                .iter()
+                .filter(|panes| panes.contains(root.to_str().unwrap()))
+                .count(),
+            1
+        );
+    }
+    alpha.detach();
+    beta.detach();
+    assert_eq!(alpha.exit(), 0);
+    assert_eq!(beta.exit(), 0);
+    f.delete_session("w-feature");
+    f.delete_session("w-feature-1");
+
+    let mut beta = f.on(Some("beta/feature"), &f.root);
+    wait("deleted name reassigned to beta", || {
+        f.attached("w-feature")
+    });
+    let mut alpha = f.on(Some("alpha/feature"), &f.root);
+    wait("alpha does not adopt beta's session", || {
+        f.attached("w-feature-1")
+    });
+    for (name, project) in [("w-feature", "beta"), ("w-feature-1", "alpha")] {
+        let panes = f.success(&["--session", name, "action", "list-panes", "--json", "--all"]);
+        assert!(
+            panes.contains(
+                f.root
+                    .join(project)
+                    .join("feature")
+                    .canonicalize()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+            ),
+            "{panes}"
+        );
+    }
+    alpha.detach();
+    beta.detach();
+    assert_eq!(alpha.exit(), 0);
+    assert_eq!(beta.exit(), 0);
+}
+
+#[test]
+fn default_workspace_collisions_use_counters_and_old_names_are_ignored() {
+    let f = Fixture::new();
+    let legacy = "werx-alpha-default-old-path-hash";
+    f.success(&["attach", "--create-background", legacy]);
+    let records = f.root.join("alpha/.werx/workplaces");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(
+        records.join(format!("{legacy}.toml")),
+        format!(
+            "workspace_root = '{}'\nsession_name = '{legacy}'\n",
+            f.root
+                .join("alpha/default")
+                .canonicalize()
+                .unwrap()
+                .display(),
+        ),
     )
     .unwrap();
+    f.success(&["attach", "--create-background", "w-alpha"]);
+    let mut client = f.on(Some("alpha/df"), &f.root);
+    wait("default collision attachment", || f.attached("w-alpha-1"));
+    assert_eq!(f.sessions().len(), 3);
+    assert!(f.sessions().contains(&legacy.to_owned()));
+    client.detach();
+    assert_eq!(client.exit(), 0);
+}
+
+#[test]
+fn invalid_ownership_records_are_reported_without_adopting_sessions() {
+    let f = Fixture::new();
+    let records = f.home.join(".local/state/werx");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(records.join("workplaces.toml"), "invalid").unwrap();
     let mut command = f.command(env!("CARGO_BIN_EXE_werx"));
     command.args(["on", "alpha/feature"]);
     let output = f.run(command);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Session name conflict"));
-    assert_eq!(f.sessions(), vec![name]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Invalid Workplace ownership records")
+    );
+    assert!(f.sessions().is_empty());
 }
 
 #[test]

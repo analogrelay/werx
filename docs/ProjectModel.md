@@ -19,7 +19,7 @@ are resolved against the current directory.
 - A Project represents one repository. Its directory is the Project Root.
 - `.werx.toml` marks a Project Root and holds project configuration. It has no
   settings currently.
-- `.werx/` holds project metadata, including Workplace ownership and locks.
+- `.werx/` holds project metadata.
 - `default/` is the default Jujutsu Workspace and owns the project's main
   repository. It is created when the project is added and must remain in place.
 - Each additional `<workspace>/` is a named Jujutsu Workspace sharing the
@@ -62,12 +62,19 @@ objects. Before opening a Workplace, Werx validates the working directory,
 Jujutsu workspace name, and shared project repository. Each Workspace must be a
 direct child of its Project Root.
 
-Werx derives a reserved session name from bounded project/workspace slugs and
-96 bits of SHA-256 of the canonical absolute Workspace path. Ownership records
-and advisory locks live under `.werx/workplaces/`. Creation is serialized per
-Workspace; locking ends before attachment. Records are written atomically before
-creation, allowing a later invocation to recover from an interrupted launch.
-A conflicting session without a matching ownership record is never adopted.
+Werx names default Workplaces `w-<project>` and named Workplaces `w-<workspace>`.
+If that name conflicts with any running or exited Zellij session, it tries
+`-1`, `-2`, and so on until a name is available. The assigned name is retained
+while its session exists, including across resurrection.
+
+Ownership records map canonical Workspace paths to session names in
+`$XDG_STATE_HOME/werx/workplaces.toml` (default
+`~/.local/state/werx/workplaces.toml`). A user-wide advisory lock serializes
+allocation across projects and Werx directories; locking ends before attachment.
+Records are written atomically before creation, allowing a later invocation to
+recover from an interrupted launch. Reassigning a deleted session's name replaces
+its old ownership record, so the former Workspace cannot adopt the new session.
+Legacy long names and project-local ownership records are ignored.
 
 `werx on [query]` selects a Workspace with the shared query engine and embedded
 skim picker, ensures its session runs, then attaches or switches the calling
@@ -83,7 +90,7 @@ Zellij's existing integrations.
 
 Detach and failed activation leave the session running. Werx adds no automatic
 termination or pruning. External renames and Workspace moves are not tracked in
-this version; they release the deterministic association. Explicit Zellij
+this version; they release the association. Explicit Zellij
 termination, final-pane closure, crashes, or shutdown can also end a session.
 Deletion, pruning, agent policies, and transparent rename tracking are future
 work.

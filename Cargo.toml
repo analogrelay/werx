@@ -10,7 +10,6 @@ clap = { version = "4", features = ["derive"] }
 fuzzy-matcher = "0.3"
 jj-lib = "0.48"
 serde = { version = "1.0.229", features = ["derive"] }
-sha2 = "0.10"
 skim = "0.10"
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 toml = "1.2.3"

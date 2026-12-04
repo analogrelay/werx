@@ -84,11 +84,19 @@ bypass Zellij configuration. User Zellij configuration, layouts, plugins, and
 socket environment are inherited. Workplaces appear in the normal Zellij session
 manager; Inbox and Attention operate normally on Zellij versions supporting them.
 
-Session names have the form `werx-<project>-<workspace>-<path-hash>` with bounded
-readable prefixes. Werx records ownership and per-workspace locks under the
-project's `.werx/workplaces/`. Reserved-name collisions produce an error without
-adopting or killing the conflicting session. External renames and workspace moves
-currently release the association; a later launch can create a replacement.
+Session names are `w-<project>` for the `default` workspace and `w-<workspace>`
+for named workspaces. If the name is already in use, Werx adds the first available
+counter (`-1`, `-2`, and so on), including for default workspaces. Running and
+exited sessions both reserve their names. Assigned names remain stable across
+reattachment and resurrection, even if a shorter name becomes available.
+
+Werx records workspace-to-session associations and serializes allocation under
+`$XDG_STATE_HOME/werx/` (default `~/.local/state/werx/`), shared across projects and
+Werx directories. Unrelated sessions are never adopted or killed. Old
+`werx-<project>-<workspace>-<path-hash>` sessions and project-local ownership records
+are ignored; remove those sessions manually when no longer needed. External
+renames and workspace moves currently release the association; a later launch can
+create a replacement.
 Werx never terminates sessions on detach or activation failure. Explicit Zellij
 termination, final-pane closure, crashes, and machine shutdown can still end them.
 

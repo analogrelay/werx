@@ -33,6 +33,9 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
+        Self::with_feature_projects(&["alpha"])
+    }
+    pub fn with_feature_projects(projects: &[&str]) -> Self {
         let serial = TERMINAL_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let version = Command::new("zellij")
             .arg("--version")
@@ -86,7 +89,7 @@ impl Fixture {
                 )
                 .await
                 .unwrap();
-                if project == "alpha" {
+                if projects.contains(&project) {
                     fs::create_dir(path.join("feature")).unwrap();
                     Workspace::init_workspace_with_existing_repo(
                         &path.join("feature"),
@@ -110,6 +113,7 @@ impl Fixture {
             ("XDG_CONFIG_HOME", self.home.join(".config")),
             ("XDG_CACHE_HOME", self.home.join(".cache")),
             ("XDG_DATA_HOME", self.home.join(".local/share")),
+            ("XDG_STATE_HOME", self.home.join(".local/state")),
             ("XDG_RUNTIME_DIR", self.temp.path().join("runtime")),
             ("ZELLIJ_SOCKET_DIR", self.temp.path().join("sockets")),
         ]
@@ -185,11 +189,28 @@ impl Fixture {
             .map(str::to_owned)
             .collect()
     }
+    pub fn delete_session(&self, name: &str) {
+        self.success(&["--session", name, "action", "save-session"]);
+        self.success(&["kill-session", name]);
+        wait("session exited before deletion", || {
+            self.success(&["list-sessions", "--no-formatting"])
+                .lines()
+                .any(|line| line.starts_with(&format!("{name} ")) && line.contains("EXITED"))
+        });
+        self.success(&["delete-session", name]);
+    }
     pub fn session_for(&self, project: &str, workspace: &str) -> String {
-        let prefix = format!("werx-{project}-{workspace}-");
+        let name = format!(
+            "w-{}",
+            if workspace == "default" {
+                project
+            } else {
+                workspace
+            }
+        );
         let mut found = None;
         wait("Workplace session", || {
-            found = self.sessions().into_iter().find(|n| n.starts_with(&prefix));
+            found = self.sessions().into_iter().find(|n| n == &name);
             found.is_some()
         });
         found.unwrap()
