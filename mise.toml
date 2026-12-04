@@ -1,0 +1,4 @@
+[tools]
+just = "latest"
+rust = "latest"
+zellij = "0.45.1"

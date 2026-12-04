@@ -1,0 +1,115 @@
+# werx
+
+A command line tool built with clap and tracing.
+
+```sh
+cargo run -- version
+cargo run -- help
+cargo run -- help version
+cargo run -- --verbose version
+WERX_LOG=werx=trace cargo run -- version
+```
+
+Command results and requested help go to stdout. Logs and CLI errors go to
+stderr. Logging defaults to `INFO`, or `DEBUG` with the global `--verbose`
+switch. `WERX_LOG` accepts tracing-subscriber filter directives and overrides
+the default level; an unset or empty value uses the default level.
+
+Add a project from a Git remote into a Jujutsu workspace:
+
+```sh
+werx add git@github.com:torvalds/linux
+werx add https://github.com/example/repository.git my-project
+WERX_DIR=/tmp/werx-test werx add /path/to/repository
+```
+
+Projects default to `~/work`. Set `werx_dir = "~/projects"` in
+`~/.config/werx/config.toml` to change it, or use `WERX_DIR` to override it.
+Adding projects requires Git on `PATH` for `jj-lib`'s transport. See
+[Project model](docs/ProjectModel.md) for the directory layout and terminology.
+
+List projects and workspaces:
+
+```sh
+werx project list
+werx workspace list
+werx workspace list my-project
+```
+
+Projects are printed one name per line. Workspaces are printed as
+`project/workspace`, sorted by project and workspace name. Without a project
+argument, `workspace list` includes every project in the Werx Directory.
+
+Open a workspace's persistent Zellij session:
+
+```sh
+werx on                    # interactive Workspace picker
+werx on linux/df           # match project and workspace separately
+werx on feature            # local workspace matches first, then global matches
+```
+
+Queries use case-insensitive fuzzy subsequence matching: `df` matches `default`.
+With `/`, each segment matches its respective name and ignores the current
+project. Empty segments match everything (`linux/`, `/feature`). Without `/`,
+results include matching workspace names in the current project, followed by
+matches against either project or workspace names across all projects. Results
+are deduplicated, ranked by fuzzy score within each group, then sorted by name.
+The current project is determined from the working directory, including project
+roots, workspace descendants, and metadata directories.
+
+A supplied query with exactly one result opens it directly. Missing, ambiguous,
+or zero-result queries open an embedded skim picker; typing searches the full
+catalog. Enter opens the selection; Escape or Ctrl-C cancels with exit code 130.
+A picker requires an interactive terminal. Queries with multiple `/` characters
+and empty catalogs produce errors.
+
+Outside Zellij, `werx on` attaches in the current terminal. Inside Zellij, it
+switches the attached client without nesting sessions or terminating the source.
+Detaching leaves agents, shells, and other session resources running. Multiple
+clients can attach to the same Workplace; simultaneous Werx launches reuse one
+session. Failed attachment leaves the created session running. Exited sessions
+use Zellij's normal resurrection behavior without forcing saved commands to run.
+
+Werx requires Zellij 0.45.1 or newer on PATH and never installs or bundles it.
+To select another executable, set this in `~/.config/werx/config.toml`:
+
+```toml
+[zellij]
+command = "~/tools/zellij"
+```
+
+This setting is one absolute executable path (with optional `~/` expansion),
+not a shell command. `WERX_DIR` overrides only the project directory and does not
+bypass Zellij configuration. User Zellij configuration, layouts, plugins, and
+socket environment are inherited. Workplaces appear in the normal Zellij session
+manager; Inbox and Attention operate normally on Zellij versions supporting them.
+
+Session names have the form `werx-<project>-<workspace>-<path-hash>` with bounded
+readable prefixes. Werx records ownership and per-workspace locks under the
+project's `.werx/workplaces/`. Reserved-name collisions produce an error without
+adopting or killing the conflicting session. External renames and workspace moves
+currently release the association; a later launch can create a replacement.
+Werx never terminates sessions on detach or activation failure. Explicit Zellij
+termination, final-pane closure, crashes, and machine shutdown can still end them.
+
+Development setup and verification:
+
+```sh
+mise install
+mise exec -- just validate
+mise exec -- just test
+```
+
+Install [just](https://just.systems/) to run these recipes. `just` defaults to
+`validate`, which runs formatting, lint, and compile checks. The individual
+recipes are `fmt`, `lint`, and `check`.
+
+Install a release build from this checkout with `just install` (or
+`mise exec -- just install`). This replaces `~/.local/bin/werx` with the local
+build. Add `~/.local/bin` to your `PATH` yourself to use it as your global
+`werx` command.
+
+`mise.toml` pins Zellij 0.45.1. End-to-end tests use the real `zellij` already on
+PATH and fail if it is missing. They drive interactive clients with a PTY and
+use separate temporary configuration, cache, and socket directories. Cleanup
+only deletes sessions in each test's own namespace. No Zellij mocks are used.

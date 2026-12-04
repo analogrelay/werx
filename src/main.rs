@@ -1,0 +1,128 @@
+mod config;
+mod project;
+mod workplace;
+mod workspace_query;
+mod zellij;
+
+use clap::{Parser, Subcommand};
+use tracing_subscriber::{EnvFilter, filter::LevelFilter};
+
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    /// Enable debug logging (WERX_LOG overrides the default log level)
+    #[arg(long, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Add a repository as a Werx project
+    Add {
+        git_url: String,
+        name: Option<String>,
+    },
+    /// Manage projects
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+    /// Manage workspaces
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommand,
+    },
+    /// Open a Workspace in Zellij
+    On { query: Option<String> },
+    /// Print the version
+    Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCommand {
+    /// List projects in the Werx directory
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkspaceCommand {
+    /// List workspaces for one project or all projects
+    List { project: Option<String> },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let default_level = if cli.verbose {
+        LevelFilter::DEBUG
+    } else {
+        LevelFilter::INFO
+    };
+    let filter = EnvFilter::builder()
+        .with_default_directive(default_level.into())
+        .with_env_var("WERX_LOG")
+        .from_env_lossy();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+
+    tracing::debug!(command = ?cli.command, "Running command");
+    if let Err(err) = run(cli.command) {
+        eprintln!("Error: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(command: Command) -> anyhow::Result<()> {
+    if matches!(command, Command::Version) {
+        println!("werx {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let config = config::Config::load()?;
+    let directory = project::WerxDirectory {
+        root: config.werx_dir,
+    };
+    match command {
+        Command::Add { git_url, name } => {
+            let project = tokio::runtime::Runtime::new()?
+                .block_on(directory.add(&git_url, name.as_deref()))?;
+            println!("Added project {}", project.root.display());
+        }
+        Command::Project {
+            command: ProjectCommand::List,
+        } => {
+            for project in directory.projects()? {
+                println!("{}", project.name()?);
+            }
+        }
+        Command::Workspace {
+            command: WorkspaceCommand::List { project },
+        } => {
+            let projects = match project {
+                Some(name) => vec![directory.project(&name)?],
+                None => directory.projects()?,
+            };
+            let lines = tokio::runtime::Runtime::new()?.block_on(async {
+                let mut lines = Vec::new();
+                for project in projects {
+                    for workspace in project.workspace_names().await? {
+                        lines.push(format!("{}/{}", project.name()?, workspace.as_symbol()));
+                    }
+                }
+                Ok::<_, anyhow::Error>(lines)
+            })?;
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        Command::On { query } => {
+            workplace::on(&directory, query.as_deref(), config.zellij_command)?
+        }
+        Command::Version => unreachable!(),
+    }
+    Ok(())
+}

@@ -1,0 +1,22 @@
+[package]
+name = "werx"
+version = "0.1.0"
+edition = "2024"
+description = "The werx command line tool"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4", features = ["derive"] }
+fuzzy-matcher = "0.3"
+jj-lib = "0.48"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.10"
+skim = "0.10"
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+toml = "1.2.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+portable-pty = "0.9"
+tempfile = "3.27.0"
