@@ -20,6 +20,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Create a new Werx project
+    New { name: String },
     /// Add a repository as a Werx project
     Add {
         git_url: String,
@@ -87,6 +89,10 @@ fn run(command: Command) -> anyhow::Result<()> {
         root: config.werx_dir,
     };
     match command {
+        Command::New { name } => {
+            let project = tokio::runtime::Runtime::new()?.block_on(directory.new_project(&name))?;
+            println!("Created project {}", project.root.display());
+        }
         Command::Add { git_url, name } => {
             let project = tokio::runtime::Runtime::new()?
                 .block_on(directory.add(&git_url, name.as_deref()))?;

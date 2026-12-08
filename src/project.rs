@@ -154,13 +154,21 @@ impl WerxDirectory {
             .with_context(|| format!("Unknown project: {name}"))
     }
 
+    pub(crate) async fn new_project(&self, name: &str) -> Result<Project> {
+        self.create_project(name, None).await
+    }
+
     pub(crate) async fn add(&self, url: &str, name: Option<&str>) -> Result<Project> {
         ensure!(!url.trim().is_empty(), "Repository URL must not be empty");
         let name = name
             .map(str::to_owned)
             .map(Ok)
             .unwrap_or_else(|| infer_name(url))?;
-        validate_name(&name)?;
+        self.create_project(&name, Some(url)).await
+    }
+
+    async fn create_project(&self, name: &str, url: Option<&str>) -> Result<Project> {
+        validate_name(name)?;
         fs::create_dir_all(&self.root).context("Could not create Werx directory")?;
         create_marker(&self.root.join("werx.toml"))?;
         let root = self.root.join(name);
@@ -173,7 +181,23 @@ impl WerxDirectory {
         let project = Project { root };
         let result = async {
             let workspace = project.default_workspace();
-            clone_repository(url, &workspace.root).await?;
+            match url {
+                Some(url) => clone_repository(url, &workspace.root).await?,
+                None => {
+                    let settings = UserSettings::from_config_and_home_dir(
+                        StackedConfig::with_defaults(),
+                        std::env::var_os("HOME").map(PathBuf::from),
+                    )?;
+                    fs::create_dir(&workspace.root)?;
+                    JjWorkspace::init_internal_git(
+                        &settings,
+                        &workspace.root,
+                        "default".as_ref(),
+                        Default::default(),
+                    )
+                    .await?;
+                }
+            }
             fs::create_dir(project.root.join(".werx"))?;
             create_marker(&project.root.join(".werx.toml"))?;
             Ok::<_, anyhow::Error>(())
@@ -186,7 +210,7 @@ impl WerxDirectory {
                     project.root.display()
                 ));
             }
-            return Err(err).context("Could not add project");
+            return Err(err).context("Could not initialize project");
         }
         Ok(project)
     }

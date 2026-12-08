@@ -15,6 +15,15 @@ stderr. Logging defaults to `INFO`, or `DEBUG` with the global `--verbose`
 switch. `WERX_LOG` accepts tracing-subscriber filter directives and overrides
 the default level; an unset or empty value uses the default level.
 
+Create a new project with an empty Git-backed Jujutsu repository:
+
+```sh
+werx new my-project
+```
+
+A project name is required. The command creates `~/work/my-project/default`
+and returns without opening a Workplace. Existing destinations are rejected.
+
 Add a project from a Git remote into a Jujutsu workspace:
 
 ```sh

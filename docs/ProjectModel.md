@@ -21,14 +21,19 @@ are resolved against the current directory.
   settings currently.
 - `.werx/` holds project metadata.
 - `default/` is the default Jujutsu Workspace and owns the project's main
-  repository. It is created when the project is added and must remain in place.
+  repository. It is created when the project is added or created and must remain
+  in place.
 - Each additional `<workspace>/` is a named Jujutsu Workspace sharing the
   project's repository.
 - A Workplace is a Zellij session focused on one Workspace. Each Workspace has
-  zero or one Workplace. Adding a project does not start a Workplace.
+  zero or one Workplace. Adding or creating a project does not start a Workplace.
 
 Werx interacts with repositories through `jj-lib`. Workspace and Workplace are
 separate project elements; further elements can be added to the model.
+
+`werx new <name>` creates a Project Root with an empty Git-backed Jujutsu
+repository in `default/` and returns. The name is required. The repository has
+no remotes or bookmarks.
 
 `werx add <git-url> [<name>]` creates a Project Root, fetches the repository into
 `default/`, and creates a working-copy commit above the remote's default branch.
@@ -36,8 +41,8 @@ The remote is named `origin`, and its default branch is tracked as a local
 bookmark. A remote without a default branch is rejected.
 The default project name is the URL's final path segment, with a trailing `.git`
 removed. Names must be single non-hidden directory names; `werx.toml` is reserved.
-Existing destinations are rejected. A failed add removes its incomplete Project
-Root. The Werx Directory and its marker remain.
+Existing destinations are rejected. A failed add or new removes its incomplete
+Project Root. The Werx Directory and its marker remain.
 
 `werx project list` lists immediate subdirectories containing `.werx.toml`.
 `werx workspace list [<project>]` lists the workspaces recorded by Jujutsu in
