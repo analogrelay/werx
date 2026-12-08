@@ -11,9 +11,10 @@ WERX_LOG=werx=trace cargo run -- version
 ```
 
 Command results and requested help go to stdout. Logs and CLI errors go to
-stderr. Logging defaults to `INFO`, or `DEBUG` with the global `--verbose`
-switch. `WERX_LOG` accepts tracing-subscriber filter directives and overrides
-the default level; an unset or empty value uses the default level.
+stderr. Logging defaults to `INFO` for Werx targets and `WARN` for all others.
+The global `--verbose` switch sets all targets to `DEBUG`. `WERX_LOG` accepts
+tracing-subscriber filter directives and overrides these defaults; an unset or
+empty value uses the defaults.
 
 Create a new project with an empty Git-backed Jujutsu repository:
 
@@ -130,3 +131,31 @@ build. Add `~/.local/bin` to your `PATH` yourself to use it as your global
 PATH and fail if it is missing. They drive interactive clients with a PTY and
 use separate temporary configuration, cache, and socket directories. Cleanup
 only deletes sessions in each test's own namespace. No Zellij mocks are used.
+
+Manage configuration:
+
+```sh
+werx config list
+werx config list --project my-project
+werx config set zellij.command /usr/local/bin/zellij
+werx config set zellij.command /opt/bin/zellij --project my-project
+werx config set zellij.command /usr/local/bin/zellij --directory
+werx config set werx_dir '~/projects' --global
+werx config remove zellij.command
+```
+
+Settings load from `~/.config/werx/config.toml`, then
+`$WERX_DIR/werx.toml`, then `$WERX_DIR/<project>/.werx.toml`, with later
+values overriding earlier values. The current directory identifies the project,
+including when running from a workspace subdirectory. Outside a project, only
+user and directory settings apply; `--project NAME` selects a project explicitly.
+`list` prints each effective setting and its source file, environment variable,
+or built-in default.
+
+`set` and `remove` default to the current project. Use `--global`, `--directory`,
+or `--project [NAME]` to select the scope. Removing a setting exposes the value
+from the next layer. Values accept TOML literals or unquoted strings. Edits
+rewrite the selected TOML file and preserve other settings, but remove comments
+and normalize formatting. `werx_dir` is configured globally: it selects the
+files to load, and `WERX_DIR` takes precedence over it. It cannot be set in
+lower scopes through this command.

@@ -39,6 +39,11 @@ enum Command {
     },
     /// Open a Workspace in Zellij
     On { query: Option<String> },
+    /// Manage layered configuration
+    Config {
+        #[command(subcommand)]
+        command: config::Command,
+    },
     /// Print the version
     Version,
 }
@@ -57,15 +62,7 @@ enum WorkspaceCommand {
 
 fn main() {
     let cli = Cli::parse();
-    let default_level = if cli.verbose {
-        LevelFilter::DEBUG
-    } else {
-        LevelFilter::INFO
-    };
-    let filter = EnvFilter::builder()
-        .with_default_directive(default_level.into())
-        .with_env_var("WERX_LOG")
-        .from_env_lossy();
+    let filter = logging_filter(cli.verbose, std::env::var("WERX_LOG").ok().as_deref());
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -79,10 +76,28 @@ fn main() {
     }
 }
 
+fn logging_filter(verbose: bool, directives: Option<&str>) -> EnvFilter {
+    let (level, defaults) = if verbose {
+        (LevelFilter::DEBUG, "debug")
+    } else {
+        (LevelFilter::WARN, "warn,werx=info")
+    };
+    EnvFilter::builder()
+        .with_default_directive(level.into())
+        .parse_lossy(
+            directives
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or(defaults),
+        )
+}
+
 fn run(command: Command) -> anyhow::Result<()> {
     if matches!(command, Command::Version) {
         println!("werx {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if let Command::Config { command } = command {
+        return config::run(command);
     }
     let config = config::Config::load()?;
     let directory = project::WerxDirectory {
@@ -128,7 +143,64 @@ fn run(command: Command) -> anyhow::Result<()> {
         Command::On { query } => {
             workplace::on(&directory, query.as_deref(), config.zellij_command)?
         }
-        Command::Version => unreachable!(),
+        Command::Version | Command::Config { .. } => unreachable!(),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::prelude::*;
+
+    #[test]
+    fn logging_defaults_and_overrides() {
+        for (verbose, directives, werx_info, werx_debug, other_info, other_debug, other_warn) in [
+            (false, None, true, false, false, false, true),
+            (false, Some(""), true, false, false, false, true),
+            (false, Some("  "), true, false, false, false, true),
+            (true, None, true, true, true, true, true),
+            (true, Some(""), true, true, true, true, true),
+            (false, Some("debug"), true, true, true, true, true),
+            (true, Some("warn"), false, false, false, false, true),
+            (
+                false,
+                Some("error,werx=debug"),
+                true,
+                true,
+                false,
+                false,
+                false,
+            ),
+        ] {
+            let subscriber =
+                tracing_subscriber::registry().with(logging_filter(verbose, directives));
+            tracing::subscriber::with_default(subscriber, || {
+                assert_eq!(
+                    tracing::enabled!(target: "werx", tracing::Level::INFO),
+                    werx_info
+                );
+                assert_eq!(
+                    tracing::enabled!(target: "werx::project", tracing::Level::INFO),
+                    werx_info
+                );
+                assert_eq!(
+                    tracing::enabled!(target: "werx::project", tracing::Level::DEBUG),
+                    werx_debug
+                );
+                assert_eq!(
+                    tracing::enabled!(target: "jj_lib", tracing::Level::INFO),
+                    other_info
+                );
+                assert_eq!(
+                    tracing::enabled!(target: "jj_lib", tracing::Level::DEBUG),
+                    other_debug
+                );
+                assert_eq!(
+                    tracing::enabled!(target: "jj_lib", tracing::Level::WARN),
+                    other_warn
+                );
+            });
+        }
+    }
 }
