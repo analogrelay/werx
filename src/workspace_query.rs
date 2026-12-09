@@ -6,6 +6,9 @@ use std::path::Path;
 #[derive(Clone, Default)]
 pub(crate) struct QueryContext(Option<String>);
 impl QueryContext {
+    pub(crate) fn project_name(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
     pub(crate) fn discover(directory: &WerxDirectory, cwd: &Path) -> Result<Self> {
         let cwd = cwd.canonicalize()?;
         for project in directory.projects()? {

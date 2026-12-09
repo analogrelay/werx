@@ -400,3 +400,62 @@ fn ordinary_zellij_session_manager_lists_workplaces() {
     client.detach();
     assert_eq!(client.exit(), 0);
 }
+
+#[test]
+fn start_creates_and_opens_the_exact_workspace() {
+    use jj_lib::{
+        config::StackedConfig,
+        default_backend_factories::{
+            default_backend_factories, default_working_copy_factories,
+            default_workspace_loader_factory,
+        },
+        settings::UserSettings,
+    };
+    let f = Fixture::new();
+    let path = f.root.join("alpha/default");
+    let settings = UserSettings::from_config_and_home_dir(
+        StackedConfig::with_defaults(),
+        Some(f.home.clone()),
+    )
+    .unwrap();
+    let workspace = default_workspace_loader_factory()
+        .create(&path)
+        .unwrap()
+        .load(
+            &settings,
+            &default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+        .unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let repo = workspace.load_at_head().await.unwrap();
+        let target = repo
+            .view()
+            .get_wc_commit_id(workspace.workspace_name())
+            .unwrap()
+            .clone();
+        let mut tx = repo.start_transaction();
+        tx.repo_mut().set_local_bookmark_target(
+            "main".as_ref(),
+            jj_lib::op_store::RefTarget::normal(target),
+        );
+        tx.commit("set main for start test").await.unwrap();
+    });
+    let mut terminal = f.pty(env!("CARGO_BIN_EXE_werx"), &["start", "launched"], &path);
+    let name = f.session_for("alpha", "launched");
+    wait("started workspace attached", || f.attached(&name));
+    let panes = f.success(&[
+        "--session",
+        &name,
+        "action",
+        "list-panes",
+        "--json",
+        "--all",
+    ]);
+    assert!(
+        panes.contains(f.root.join("alpha/launched").to_str().unwrap()),
+        "{panes}"
+    );
+    terminal.detach();
+    assert_eq!(terminal.exit(), 0);
+}

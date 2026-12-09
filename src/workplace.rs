@@ -291,7 +291,11 @@ pub(crate) fn on(
     let Some(workspace) = select(workspaces, query, context)? else {
         std::process::exit(130)
     };
+    open(&workspace, executable)
+}
+
+pub(crate) fn open(workspace: &Workspace, executable: PathBuf) -> Result<()> {
     let manager = WorkplaceManager::new(executable)?;
-    let workplace = manager.ensure_running(&workspace)?;
+    let workplace = manager.ensure_running(workspace)?;
     manager.activate(&workplace, InvocationContext::detect())
 }

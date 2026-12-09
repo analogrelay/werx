@@ -50,6 +50,29 @@ Projects are printed one name per line. Workspaces are printed as
 `project/workspace`, sorted by project and workspace name. Without a project
 argument, `workspace list` includes every project in the Werx Directory.
 
+Create a workspace based on the current `main` bookmark:
+
+```sh
+werx workspace create my-project feature
+werx workspace create feature                 # infer the current project
+werx workspace create feature --from release
+werx start my-project feature                 # create and open its Workplace
+werx start feature --from release              # infer project, create, and open
+```
+
+Both commands accept `[<project>] <workspace>` and `--from <branch>` (default
+`main`). Omitting the project requires running inside a project or one of its
+workspace subdirectories. The source must be an existing, unconflicted bookmark. Werx prefers a local
+bookmark and falls back to the fetched `origin` bookmark if no local one exists.
+It uses the current position without fetching. A new working-copy
+commit is created on top of it in `$WERX_DIR/<project>/<workspace>`, sharing the
+project's Jujutsu repository. No bookmark or Git branch is created or moved.
+Existing destinations and registered workspace names are rejected. An empty
+project created with `werx new` needs a `main` bookmark before using the default.
+`workspace create` only creates the workspace. `start` then opens that exact
+workspace's Workplace using the same activation behavior as `werx on`. If opening
+fails, the created workspace remains available.
+
 Open a workspace's persistent Zellij session:
 
 ```sh

@@ -8,7 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 use jj_lib::{
     config::StackedConfig,
     default_backend_factories::{
-        default_backend_factories, default_working_copy_factories, default_workspace_loader_factory,
+        default_backend_factories, default_working_copy_factories, default_working_copy_factory,
+        default_workspace_loader_factory,
     },
     git::{
         self, GitFetch, GitFetchRefExpression, GitImportOptions, GitSidebandLineTerminator,
@@ -217,6 +218,82 @@ impl WerxDirectory {
 }
 
 impl Project {
+    pub(crate) async fn create_workspace(&self, name: &str, from: &str) -> Result<Workspace> {
+        validate_name(name).context("Invalid workspace name")?;
+        ensure!(!from.is_empty(), "Branch name must not be empty");
+        fs::create_dir_all(self.root.join(".werx"))?;
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join(".werx/workspaces.lock"))?;
+        lock.lock().context("Could not lock workspace creation")?;
+        let root = self.root.join(name);
+        ensure!(
+            !root.try_exists()?,
+            "Workspace destination already exists: {}",
+            root.display()
+        );
+        let settings = UserSettings::from_config_and_home_dir(
+            StackedConfig::with_defaults(),
+            std::env::var_os("HOME").map(PathBuf::from),
+        )?;
+        let default = default_workspace_loader_factory()
+            .create(&self.default_workspace().root)?
+            .load(
+                &settings,
+                &default_backend_factories(),
+                &default_working_copy_factories(),
+            )?;
+        let repo = default.load_at_head().await?;
+        ensure!(
+            !repo
+                .view()
+                .wc_commit_ids()
+                .contains_key(&WorkspaceNameBuf::from(name)),
+            "Workspace already registered: {name}"
+        );
+        let local = repo.view().get_local_bookmark(from.as_ref());
+        let source = if local.is_absent() {
+            &repo
+                .view()
+                .get_remote_bookmark(RemoteRefSymbol {
+                    name: from.as_ref(),
+                    remote: "origin".as_ref(),
+                })
+                .target
+        } else {
+            local
+        };
+        let target = source
+            .as_normal()
+            .cloned()
+            .with_context(|| format!("Branch/bookmark {from:?} is missing or conflicted"))?;
+        let parent = repo.store().get_commit(&target)?;
+        fs::create_dir(&root)
+            .with_context(|| format!("Could not create workspace {}", root.display()))?;
+        let (mut workspace, repo) = JjWorkspace::init_workspace_with_existing_repo(
+            &root,
+            default.repo_path(),
+            &repo,
+            &*default_working_copy_factory(),
+            name.into(),
+            None,
+        )
+        .await?;
+        let mut tx = repo.start_transaction();
+        let commit = tx
+            .repo_mut()
+            .check_out(workspace.workspace_name().to_owned(), &parent)
+            .await?;
+        tx.repo_mut().rebase_descendants().await?;
+        let repo = tx.commit("create Werx workspace").await?;
+        workspace
+            .check_out(repo.op_id().clone(), None, &commit)
+            .await?;
+        Ok(Workspace { root })
+    }
+
     pub(crate) fn name(&self) -> Result<&str> {
         self.root
             .file_name()

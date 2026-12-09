@@ -27,9 +27,18 @@ impl Config {
             env::var_os("HOME").map(PathBuf::from).as_deref(),
         )
     }
+    pub(crate) fn load_in(cwd: &Path, root: &Path) -> Result<Self> {
+        Self::resolve_in(
+            Some(root.to_owned()),
+            env::var_os("HOME").map(PathBuf::from).as_deref(),
+            cwd,
+        )
+    }
     fn resolve(override_dir: Option<PathBuf>, home: Option<&Path>) -> Result<Self> {
-        let cwd = env::current_dir()?;
-        let layers = Layers::resolve(override_dir, home, &cwd, None)?;
+        Self::resolve_in(override_dir, home, &env::current_dir()?)
+    }
+    fn resolve_in(override_dir: Option<PathBuf>, home: Option<&Path>, cwd: &Path) -> Result<Self> {
+        let layers = Layers::resolve(override_dir, home, cwd, None)?;
         let config: FileConfig = layers.values.try_into()?;
         let werx_dir = layers.root;
         let zellij_command = match config.zellij.command {

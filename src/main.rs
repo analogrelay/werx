@@ -37,6 +37,8 @@ enum Command {
         #[command(subcommand)]
         command: WorkspaceCommand,
     },
+    /// Create a workspace and open its Workplace
+    Start(CreateWorkspaceArgs),
     /// Open a Workspace in Zellij
     On { query: Option<String> },
     /// Manage layered configuration
@@ -56,8 +58,21 @@ enum ProjectCommand {
 
 #[derive(Debug, Subcommand)]
 enum WorkspaceCommand {
+    /// Create a workspace without opening its Workplace
+    Create(CreateWorkspaceArgs),
     /// List workspaces for one project or all projects
     List { project: Option<String> },
+}
+
+#[derive(Debug, clap::Args)]
+struct CreateWorkspaceArgs {
+    /// Workspace name, or project name when followed by a workspace name
+    project_or_workspace: String,
+    /// Workspace name when a project is supplied explicitly
+    workspace: Option<String>,
+    /// Existing branch/bookmark to base the workspace on
+    #[arg(long, default_value = "main")]
+    from: String,
 }
 
 fn main() {
@@ -140,12 +155,45 @@ fn run(command: Command) -> anyhow::Result<()> {
                 println!("{line}");
             }
         }
+        Command::Start(args) => {
+            let workspace = create_workspace(&directory, args)?;
+            let config = config::Config::load_in(&workspace.root, &directory.root)?;
+            workplace::open(&workspace, config.zellij_command)?;
+        }
+        Command::Workspace {
+            command: WorkspaceCommand::Create(args),
+        } => {
+            create_workspace(&directory, args)?;
+        }
         Command::On { query } => {
             workplace::on(&directory, query.as_deref(), config.zellij_command)?
         }
         Command::Version | Command::Config { .. } => unreachable!(),
     }
     Ok(())
+}
+
+fn create_workspace(
+    directory: &project::WerxDirectory,
+    args: CreateWorkspaceArgs,
+) -> anyhow::Result<project::Workspace> {
+    use anyhow::Context;
+    let (explicit_project, workspace_name) = match args.workspace {
+        Some(workspace) => (Some(args.project_or_workspace), workspace),
+        None => (None, args.project_or_workspace),
+    };
+    let name = match explicit_project {
+        Some(name) => name,
+        None => workspace_query::QueryContext::discover(directory, &std::env::current_dir()?)?
+            .project_name()
+            .context("No current project; specify a project name")?
+            .to_owned(),
+    };
+    let project = directory.project(&name)?;
+    let workspace = tokio::runtime::Runtime::new()?
+        .block_on(project.create_workspace(&workspace_name, &args.from))?;
+    println!("Created workspace {}", workspace.root.display());
+    Ok(workspace)
 }
 
 #[cfg(test)]
